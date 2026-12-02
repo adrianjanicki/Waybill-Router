@@ -822,7 +822,7 @@ private struct DaySwipeModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         if #available(iOS 18.0, *) {
-            content.simultaneousGesture(HorizontalDayPan(
+            content.gesture(HorizontalDayPan(
                 onChanged: onChanged,
                 onEnded: onEnded,
                 onCancelled: onCancelled
@@ -870,6 +870,14 @@ private struct HorizontalDayPan: UIGestureRecognizerRepresentable {
     }
 
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer
+        ) -> Bool {
+            guard let scrollView = other.view as? UIScrollView else { return false }
+            return other === scrollView.panGestureRecognizer
+        }
+
         // Odrzuć ruch pionowy przed rozpoznaniem gestu, żeby lista mogła go obsłużyć.
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
             guard let pan = gestureRecognizer as? UIPanGestureRecognizer else { return false }
