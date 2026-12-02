@@ -1,6 +1,7 @@
 import SwiftUI
 import SwiftData
 import PhotosUI
+import UIKit
 
 /// Co otwieramy w edytorze kursu.
 struct EditorTarget: Identifiable {
@@ -174,7 +175,7 @@ struct ContentView: View {
                         .padding(.horizontal, 6)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .contentShape(Rectangle())
-                        .simultaneousGesture(daySwipe)
+                        .modifier(daySwipe)
                         .plainRow(top: 22, bottom: 4)
                     ForEach(otherMonths) { item in
                         Button {
@@ -193,7 +194,7 @@ struct ContentView: View {
                             .tripCardBackground()
                         }
                         .buttonStyle(CardPressStyle())
-                        .simultaneousGesture(daySwipe)
+                        .modifier(daySwipe)
                         .plainRow(top: 4, bottom: 4)
                     }
                 }
@@ -202,7 +203,7 @@ struct ContentView: View {
                 Color.clear
                     .frame(maxWidth: .infinity, minHeight: 360)
                     .contentShape(Rectangle())
-                    .simultaneousGesture(daySwipe)
+                    .modifier(daySwipe)
                     .plainRow(top: 0, bottom: 0)
             }
             .listStyle(.plain)
@@ -469,27 +470,33 @@ struct ContentView: View {
             }
         }
         .contentShape(Rectangle())
-        .simultaneousGesture(daySwipe)
+        .modifier(daySwipe)
     }
 
-    /// Przesunięcie w lewo – następny dzień, w prawo – poprzedni.
-    private var daySwipe: some Gesture {
-        DragGesture(minimumDistance: 12)
-            .onChanged { value in
-                let dx = value.translation.width, dy = value.translation.height
-                if abs(dx) > 12, abs(dx) > abs(dy) {
-                    lastDaySwipe = .now
-                    if pendingDay == nil { cardsDrag = dx * 0.6 }
-                }
-            }
-            .onEnded { value in
-                let dx = value.translation.width, dy = value.translation.height
-                if abs(dx) > 60, abs(dx) > abs(dy) * 1.5 {
-                    showDay((pendingDay ?? day).addingDays(dx < 0 ? 1 : -1))
-                } else if cardsDrag != 0 {
-                    withAnimation(.spring(duration: 0.3)) { cardsDrag = 0 }
-                }
-            }
+    private var daySwipe: DaySwipeModifier {
+        DaySwipeModifier(onChanged: updateDaySwipe, onEnded: finishDaySwipe, onCancelled: resetDaySwipe)
+    }
+
+    private func updateDaySwipe(_ translation: CGSize) {
+        let dx = translation.width
+        guard abs(dx) > 12, abs(dx) > abs(translation.height) else { return }
+        lastDaySwipe = .now
+        if pendingDay == nil { cardsDrag = dx * 0.6 }
+    }
+
+    private func finishDaySwipe(_ translation: CGSize) {
+        let dx = translation.width
+        if abs(dx) > 60, abs(dx) > abs(translation.height) * 1.5 {
+            lastDaySwipe = .now
+            showDay((pendingDay ?? day).addingDays(dx < 0 ? 1 : -1))
+        } else {
+            resetDaySwipe()
+        }
+    }
+
+    private func resetDaySwipe() {
+        guard cardsDrag != 0 else { return }
+        withAnimation(.spring(duration: 0.3)) { cardsDrag = 0 }
     }
 
     /// Palec przed chwilą przesuwał dzień – puszczenie go na przycisku nie jest dotknięciem.
@@ -528,7 +535,7 @@ struct ContentView: View {
         .opacity(cardsOpacity)
         .frame(maxWidth: .infinity, minHeight: 140, alignment: .top)
         .contentShape(Rectangle())
-        .simultaneousGesture(daySwipe)
+        .modifier(daySwipe)
     }
 
     /// Szklany dok na dole: Skanuj (pomarańczowy), Galeria, Ręcznie.
@@ -805,5 +812,69 @@ private extension View {
             .listRowBackground(Color.clear)
             .listRowSeparator(.hidden)
             .listRowInsets(EdgeInsets(top: top, leading: 16, bottom: bottom, trailing: 16))
+    }
+}
+
+private struct DaySwipeModifier: ViewModifier {
+    var onChanged: (CGSize) -> Void
+    var onEnded: (CGSize) -> Void
+    var onCancelled: () -> Void
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content.simultaneousGesture(HorizontalDayPan(
+                onChanged: onChanged,
+                onEnded: onEnded,
+                onCancelled: onCancelled
+            ))
+        } else {
+            content.simultaneousGesture(
+                DragGesture(minimumDistance: 12)
+                    .onChanged { onChanged($0.translation) }
+                    .onEnded { onEnded($0.translation) }
+            )
+        }
+    }
+}
+
+@available(iOS 18.0, *)
+private struct HorizontalDayPan: UIGestureRecognizerRepresentable {
+    var onChanged: (CGSize) -> Void
+    var onEnded: (CGSize) -> Void
+    var onCancelled: () -> Void
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator {
+        Coordinator()
+    }
+
+    func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
+        let pan = UIPanGestureRecognizer()
+        pan.maximumNumberOfTouches = 1
+        pan.delegate = context.coordinator
+        return pan
+    }
+
+    func handleUIGestureRecognizerAction(_ recognizer: UIPanGestureRecognizer, context: Context) {
+        let offset = recognizer.translation(in: recognizer.view)
+        let translation = CGSize(width: offset.x, height: offset.y)
+        switch recognizer.state {
+        case .began, .changed:
+            onChanged(translation)
+        case .ended:
+            onEnded(translation)
+        case .cancelled, .failed:
+            onCancelled()
+        default:
+            break
+        }
+    }
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        // Odrzuć ruch pionowy przed rozpoznaniem gestu, żeby lista mogła go obsłużyć.
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard let pan = gestureRecognizer as? UIPanGestureRecognizer else { return false }
+            let direction = pan.velocity(in: pan.view)
+            return abs(direction.x) > abs(direction.y) * 1.5
+        }
     }
 }
