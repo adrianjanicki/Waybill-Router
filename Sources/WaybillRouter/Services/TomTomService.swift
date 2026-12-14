@@ -64,7 +64,14 @@ struct TomTomService {
             .init(name: "lat", value: String(near.lat)),
             .init(name: "lon", value: String(near.lon)),
         ]
-        let response: SearchResponse = try await get(c.url!)
+        let response: SearchResponse
+        do {
+            response = try await get(c.url!)
+        } catch TomTomError.http(500...599, _) {
+            // typeahead bywa niestabilny po stronie TomTom dla krótkich zapytań — powtórz bez niego.
+            c.queryItems?.removeAll { $0.name == "typeahead" }
+            response = try await get(c.url!)
+        }
         var seen = Set<String>()
         return response.results.compactMap { r in
             let addr = r.address?.freeformAddress ?? trimmed
@@ -120,9 +127,14 @@ struct TomTomService {
         return items
     }
 
-    private func get<T: Decodable>(_ url: URL) async throws -> T {
+    private func get<T: Decodable>(_ url: URL, retries: Int = 1) async throws -> T {
         let (data, response) = try await URLSession.shared.data(from: url)
         let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if (500...599).contains(code), retries > 0 {
+            // Chwilowy błąd serwera TomTom — ich API radzi: "spróbuj ponownie później".
+            try? await Task.sleep(for: .milliseconds(600))
+            return try await get(url, retries: retries - 1)
+        }
         guard code == 200 else {
             throw TomTomError.http(code, String(decoding: data, as: UTF8.self))
         }
